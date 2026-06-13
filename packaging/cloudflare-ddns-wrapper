@@ -7,16 +7,97 @@
 LOG_FILE=/var/log/cloudflare-ddns.log
 mkdir -p "$(dirname "$LOG_FILE")"
 
+json_escape() {
+	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+json_add_string_field() {
+	local json="$1"
+	local name="$2"
+	local value="$3"
+	local escaped
+	escaped="$(json_escape "$value")"
+	if [ -n "$json" ]; then
+		json="$json,"
+	fi
+	json="$json\"$name\":\"$escaped\""
+	printf '%s' "$json"
+}
+
+json_add_raw_field() {
+	local json="$1"
+	local name="$2"
+	local value="$3"
+	if [ -n "$json" ]; then
+		json="$json,"
+	fi
+	json="$json\"$name\":$value"
+	printf '%s' "$json"
+}
+
+json_add_ip_urls_field() {
+	local json="$1"
+	local ip_urls="$2"
+	local array=''
+	local url escaped
+	local old_ifs="$IFS"
+	IFS=','
+	for url in $ip_urls; do
+		url="${url#${url%%[![:space:]]*}}"
+		url="${url%${url##*[![:space:]]}}"
+		[ -n "$url" ] || continue
+		escaped="$(json_escape "$url")"
+		if [ -n "$array" ]; then
+			array="$array,"
+		fi
+		array="$array\"$escaped\""
+	done
+	IFS="$old_ifs"
+	[ -n "$array" ] || { printf '%s' "$json"; return; }
+	json_add_raw_field "$json" "ip_urls" "[$array]"
+}
+
+add_record() {
+	local section="$1"
+	local enabled zone_id record_name record_type ttl proxied ip_urls record_json
+	config_get_bool enabled "$section" enabled 1
+	[ "$enabled" = "1" ] || return
+
+	config_get zone_id     "$section" zone_id     ''
+	config_get record_name "$section" record_name ''
+	config_get record_type "$section" record_type 'A'
+	config_get ttl         "$section" ttl         ''
+	config_get proxied     "$section" proxied     ''
+	config_get ip_urls     "$section" ip_urls     ''
+
+	[ -n "$zone_id" ] && [ -n "$record_name" ] || return
+
+	record_json=''
+	record_json="$(json_add_string_field "$record_json" "zone_id" "$zone_id")"
+	record_json="$(json_add_string_field "$record_json" "record_name" "$record_name")"
+	record_json="$(json_add_string_field "$record_json" "record_type" "$record_type")"
+	[ -n "$ttl" ] && record_json="$(json_add_raw_field "$record_json" "ttl" "$ttl")"
+	case "$proxied" in
+		1|true|TRUE|True) record_json="$(json_add_raw_field "$record_json" "proxied" "true")" ;;
+		0|false|FALSE|False) record_json="$(json_add_raw_field "$record_json" "proxied" "false")" ;;
+	esac
+	[ -n "$ip_urls" ] && record_json="$(json_add_ip_urls_field "$record_json" "$ip_urls")"
+
+	if [ -n "$CF_RECORDS_ITEMS" ]; then
+		CF_RECORDS_ITEMS="$CF_RECORDS_ITEMS,"
+	fi
+	CF_RECORDS_ITEMS="$CF_RECORDS_ITEMS{$record_json}"
+}
+
 config_load cloudflare-ddns
 config_get CF_API_TOKEN      main api_token      ''
-config_get CF_ZONE_ID        main zone_id        ''
-config_get CF_RECORD_NAME    main record_name    ''
-config_get CF_RECORD_TYPE    main record_type    'A'
 config_get CF_CHECK_INTERVAL main check_interval '300'
-config_get CF_TTL            main ttl            ''
-config_get CF_PROXIED        main proxied        ''
 config_get CF_IP_URLS        main ip_urls        ''
 
-export CF_API_TOKEN CF_ZONE_ID CF_RECORD_NAME CF_RECORD_TYPE CF_CHECK_INTERVAL CF_TTL CF_PROXIED CF_IP_URLS
+CF_RECORDS_ITEMS=''
+config_foreach add_record record
+
+CF_RECORDS="[$CF_RECORDS_ITEMS]"
+export CF_API_TOKEN CF_CHECK_INTERVAL CF_IP_URLS CF_RECORDS
 
 exec /usr/bin/scfddns >> "$LOG_FILE" 2>&1

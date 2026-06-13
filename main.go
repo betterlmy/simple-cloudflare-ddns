@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -22,25 +23,29 @@ import (
 // Required:
 //
 //	CF_API_TOKEN      - Cloudflare API token
-//	CF_ZONE_ID        - Cloudflare Zone ID
-//	CF_RECORD_NAME    - DNS record name, e.g. home.example.com
-//	CF_RECORD_TYPE    - DNS record type: A or AAAA
+//	CF_RECORDS        - JSON array of DNS records
 //
 // Optional:
 //
 //	CF_CHECK_INTERVAL - Check interval in seconds (default 300)
-//	CF_TTL            - DNS TTL in seconds
-//	CF_PROXIED        - Proxy through Cloudflare: true or false
-//	CF_IP_URLS        - Comma-separated list of IP detection service URLs (default: built-in list)
+//	CF_TTL            - Default DNS TTL in seconds for records that omit ttl
+//	CF_PROXIED        - Default Cloudflare proxy setting for records that omit proxied
+//	CF_IP_URLS        - Comma-separated list of default IP detection service URLs (default: built-in list)
 type Config struct {
 	APIToken             string
-	ZoneId               string
-	RecordName           string
-	RecordType           string
 	CheckIntervalSeconds uint
-	TTL                  *int
-	Proxied              *bool
 	IPURLs               []string
+	Records              []RecordConfig
+}
+
+// RecordConfig holds per-DNS-record configuration.
+type RecordConfig struct {
+	ZoneID     string   `json:"zone_id"`
+	RecordName string   `json:"record_name"`
+	RecordType string   `json:"record_type"`
+	TTL        *int     `json:"ttl,omitempty"`
+	Proxied    *bool    `json:"proxied,omitempty"`
+	IPURLs     []string `json:"ip_urls,omitempty"`
 }
 
 // CloudflareError represents a single error from the Cloudflare API
@@ -85,7 +90,7 @@ type updatePayload struct {
 	Proxied *bool  `json:"proxied,omitempty"`
 }
 
-var lastReqURL string
+var lastReqURLByKey = map[string]string{}
 
 func main() {
 	var runOnce bool
@@ -107,7 +112,10 @@ func main() {
 	}
 
 	log.Println("DDNS client started...")
-	log.Printf("Monitoring domain: %s", config.RecordName)
+	log.Printf("Monitoring %d DNS record(s)", len(config.Records))
+	for i, record := range config.Records {
+		log.Printf("Record %d: %s %s zone=%s", i+1, record.RecordType, record.RecordName, record.ZoneID)
+	}
 	log.Printf("Check interval: %d seconds", config.CheckIntervalSeconds)
 
 	sigCh := make(chan os.Signal, 1)
@@ -141,41 +149,57 @@ func runUpdate(config *Config) {
 	log.Println("---------------------------------")
 	log.Println("Starting IP address check...")
 
-	publicIP, err := getPublicIP(config.RecordType, config.IPURLs)
-	if err != nil {
-		log.Printf("Error: Failed to get public IP: %v", err)
-		return
+	successCount := 0
+	failureCount := 0
+	for i, record := range config.Records {
+		log.Printf("Checking record %d/%d: %s (%s)", i+1, len(config.Records), record.RecordName, record.RecordType)
+		if err := runRecordUpdate(config, record); err != nil {
+			failureCount++
+			log.Printf("Error: Failed to update %s (%s): %v", record.RecordName, record.RecordType, err)
+			continue
+		}
+		successCount++
 	}
-	log.Printf("Current public IP: %s", publicIP)
+	log.Printf("Update cycle completed: %d succeeded, %d failed", successCount, failureCount)
+	log.Println("---------------------------------")
+}
 
-	record, err := getDNSRecord(config)
-	if err != nil {
-		log.Printf("Error: Failed to get Cloudflare DNS record: %v", err)
-		return
+func runRecordUpdate(config *Config, recordConfig RecordConfig) error {
+	effectiveIPURLs := config.IPURLs
+	if len(recordConfig.IPURLs) > 0 {
+		effectiveIPURLs = recordConfig.IPURLs
 	}
-	log.Printf("Cloudflare record IP: %s", record.Content)
+
+	publicIP, err := getPublicIP(recordConfig.RecordType, effectiveIPURLs, recordCacheKey(recordConfig))
+	if err != nil {
+		return fmt.Errorf("failed to get public IP: %w", err)
+	}
+	log.Printf("Current public IP for %s (%s): %s", recordConfig.RecordName, recordConfig.RecordType, publicIP)
+
+	record, err := getDNSRecord(config, recordConfig)
+	if err != nil {
+		return fmt.Errorf("failed to get Cloudflare DNS record: %w", err)
+	}
+	log.Printf("Cloudflare record IP for %s (%s): %s", recordConfig.RecordName, recordConfig.RecordType, record.Content)
 
 	if publicIP == record.Content {
-		log.Println("IP address unchanged, no update needed.")
-	} else {
-		log.Printf("IP address changed from %s to %s. Updating...", record.Content, publicIP)
-		if err := updateDNSRecord(config, record, publicIP); err != nil {
-			log.Printf("Error: Failed to update DNS record: %v", err)
-		} else {
-			log.Println("DNS record updated successfully!")
-		}
+		log.Printf("IP address unchanged for %s (%s), no update needed.", recordConfig.RecordName, recordConfig.RecordType)
+		return nil
 	}
-	log.Println("---------------------------------")
+
+	log.Printf("IP address for %s (%s) changed from %s to %s. Updating...", recordConfig.RecordName, recordConfig.RecordType, record.Content, publicIP)
+	if err := updateDNSRecord(config, recordConfig, record, publicIP); err != nil {
+		return fmt.Errorf("failed to update DNS record: %w", err)
+	}
+	log.Printf("DNS record %s (%s) updated successfully!", recordConfig.RecordName, recordConfig.RecordType)
+	return nil
 }
 
 // loadConfigFromEnv reads all configuration from environment variables.
 func loadConfigFromEnv() (Config, error) {
 	var config Config
 
-	config.APIToken = os.Getenv("CF_API_TOKEN")
-	config.ZoneId = os.Getenv("CF_ZONE_ID")
-	config.RecordName = os.Getenv("CF_RECORD_NAME")
-	config.RecordType = os.Getenv("CF_RECORD_TYPE")
+	config.APIToken = strings.TrimSpace(os.Getenv("CF_API_TOKEN"))
 
 	if v := os.Getenv("CF_CHECK_INTERVAL"); v != "" {
 		n, err := strconv.ParseUint(v, 10, 64)
@@ -184,30 +208,67 @@ func loadConfigFromEnv() (Config, error) {
 		}
 		config.CheckIntervalSeconds = uint(n)
 	}
+
+	var defaultTTL *int
 	if v := os.Getenv("CF_TTL"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
 			return config, fmt.Errorf("invalid CF_TTL %q: %w", v, err)
 		}
-		config.TTL = &n
+		defaultTTL = &n
 	}
+	var defaultProxied *bool
 	if v := os.Getenv("CF_PROXIED"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
 			return config, fmt.Errorf("invalid CF_PROXIED %q (use true or false): %w", v, err)
 		}
-		config.Proxied = &b
+		defaultProxied = &b
 	}
 	if v := os.Getenv("CF_IP_URLS"); v != "" {
-		for _, u := range strings.Split(v, ",") {
-			u = strings.TrimSpace(u)
-			if u != "" {
-				config.IPURLs = append(config.IPURLs, u)
-			}
-		}
+		config.IPURLs = parseCommaSeparatedList(v)
+	}
+
+	v := strings.TrimSpace(os.Getenv("CF_RECORDS"))
+	if v == "" {
+		return config, fmt.Errorf("CF_RECORDS is required")
+	}
+	if err := json.Unmarshal([]byte(v), &config.Records); err != nil {
+		return config, fmt.Errorf("invalid CF_RECORDS JSON: %w", err)
+	}
+	for i := range config.Records {
+		applyRecordDefaults(&config.Records[i], defaultTTL, defaultProxied)
 	}
 
 	return config, nil
+}
+
+func applyRecordDefaults(record *RecordConfig, defaultTTL *int, defaultProxied *bool) {
+	record.ZoneID = strings.TrimSpace(record.ZoneID)
+	record.RecordName = strings.TrimSpace(record.RecordName)
+	record.RecordType = strings.ToUpper(strings.TrimSpace(record.RecordType))
+	record.IPURLs = normalizeURLList(record.IPURLs)
+	if record.TTL == nil {
+		record.TTL = defaultTTL
+	}
+	if record.Proxied == nil {
+		record.Proxied = defaultProxied
+	}
+}
+
+func parseCommaSeparatedList(value string) []string {
+	return normalizeURLList(strings.Split(value, ","))
+}
+
+func normalizeURLList(values []string) []string {
+	var result []string
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value != "" {
+			result = append(result, value)
+		}
+	}
+	return result
 }
 
 // validateConfig checks that required fields are present and valid
@@ -215,20 +276,36 @@ func validateConfig(config *Config) error {
 	if config.APIToken == "" {
 		return fmt.Errorf("CF_API_TOKEN is required")
 	}
-	if config.ZoneId == "" {
-		return fmt.Errorf("CF_ZONE_ID is required")
+	if len(config.Records) == 0 {
+		return fmt.Errorf("CF_RECORDS must contain at least one DNS record")
 	}
-	if config.RecordName == "" {
-		return fmt.Errorf("CF_RECORD_NAME is required")
-	}
-	if config.RecordType != "A" && config.RecordType != "AAAA" {
-		return fmt.Errorf("CF_RECORD_TYPE must be 'A' or 'AAAA', got %q", config.RecordType)
+
+	seen := make(map[string]struct{}, len(config.Records))
+	for i, record := range config.Records {
+		if record.ZoneID == "" {
+			return fmt.Errorf("record %d: zone_id is required", i+1)
+		}
+		if record.RecordName == "" {
+			return fmt.Errorf("record %d: record_name is required", i+1)
+		}
+		if record.RecordType != "A" && record.RecordType != "AAAA" {
+			return fmt.Errorf("record %d: record_type must be 'A' or 'AAAA', got %q", i+1, record.RecordType)
+		}
+		if record.TTL != nil && *record.TTL != 1 && *record.TTL < 60 {
+			return fmt.Errorf("record %d: ttl must be 1 for automatic or at least 60, got %d", i+1, *record.TTL)
+		}
+
+		key := recordCacheKey(record)
+		if _, ok := seen[key]; ok {
+			return fmt.Errorf("duplicate DNS record: %s (%s) in zone %s", record.RecordName, record.RecordType, record.ZoneID)
+		}
+		seen[key] = struct{}{}
 	}
 	return nil
 }
 
 // getPublicIP gets public IP from external services
-func getPublicIP(recordType string, customURLs []string) (string, error) {
+func getPublicIP(recordType string, customURLs []string, cacheKey string) (string, error) {
 	var urls []string
 	if len(customURLs) > 0 {
 		urls = customURLs
@@ -250,6 +327,7 @@ func getPublicIP(recordType string, customURLs []string) (string, error) {
 	}
 
 	client := &http.Client{Timeout: 5 * time.Second}
+	lastReqURL := lastReqURLByKey[cacheKey]
 
 	if lastReqURL != "" {
 		if ip := httpGetIP(lastReqURL, recordType, client); ip != "" {
@@ -263,7 +341,7 @@ func getPublicIP(recordType string, customURLs []string) (string, error) {
 			continue
 		}
 		if ip := httpGetIP(url, recordType, client); ip != "" {
-			lastReqURL = url
+			lastReqURLByKey[cacheKey] = url
 			log.Printf("Successfully got IP using service: %s", url)
 			return ip, nil
 		}
@@ -303,13 +381,18 @@ func isValidIPForType(ip, recordType string) bool {
 }
 
 // getDNSRecord gets specified DNS record information from Cloudflare
-func getDNSRecord(config *Config) (DNSRecord, error) {
+func getDNSRecord(config *Config, recordConfig RecordConfig) (DNSRecord, error) {
 	var record DNSRecord
-	// TODO replace apiURL const
-	apiURL := fmt.Sprintf("https://api.cloudflare.com/client/v4/zones/%s/dns_records?type=%s&name=%s",
-		config.ZoneId, config.RecordType, config.RecordName)
+	apiURL, err := url.Parse(fmt.Sprintf("https://api.cloudflare.com/client/v4/zones/%s/dns_records", recordConfig.ZoneID))
+	if err != nil {
+		return record, err
+	}
+	query := apiURL.Query()
+	query.Set("type", recordConfig.RecordType)
+	query.Set("name", recordConfig.RecordName)
+	apiURL.RawQuery = query.Encode()
 
-	req, err := http.NewRequest("GET", apiURL, nil)
+	req, err := http.NewRequest("GET", apiURL.String(), nil)
 	if err != nil {
 		return record, err
 	}
@@ -332,30 +415,30 @@ func getDNSRecord(config *Config) (DNSRecord, error) {
 		return record, fmt.Errorf("cloudflare API error: %v", cfResp.Errors)
 	}
 	if len(cfResp.Result) == 0 {
-		return record, fmt.Errorf("DNS record not found: %s", config.RecordName)
+		return record, fmt.Errorf("DNS record not found: %s", recordConfig.RecordName)
 	}
 	return cfResp.Result[0], nil
 }
 
 // updateDNSRecord updates DNS record on Cloudflare
-func updateDNSRecord(config *Config, existing DNSRecord, ip string) error {
-	apiURL := fmt.Sprintf("https://api.cloudflare.com/client/v4/zones/%s/dns_records/%s", config.ZoneId, existing.Id)
+func updateDNSRecord(config *Config, recordConfig RecordConfig, existing DNSRecord, ip string) error {
+	apiURL := fmt.Sprintf("https://api.cloudflare.com/client/v4/zones/%s/dns_records/%s", recordConfig.ZoneID, existing.Id)
 
 	ttl := existing.TTL
-	if config.TTL != nil {
-		ttl = *config.TTL
+	if recordConfig.TTL != nil {
+		ttl = *recordConfig.TTL
 	} else if ttl == 0 {
 		ttl = 1
 	}
 
 	proxied := existing.Proxied
-	if config.Proxied != nil {
-		proxied = config.Proxied
+	if recordConfig.Proxied != nil {
+		proxied = recordConfig.Proxied
 	}
 
 	payload := updatePayload{
-		Type:    config.RecordType,
-		Name:    config.RecordName,
+		Type:    recordConfig.RecordType,
+		Name:    recordConfig.RecordName,
 		Content: ip,
 		TTL:     ttl,
 		Proxied: proxied,
@@ -388,4 +471,8 @@ func updateDNSRecord(config *Config, existing DNSRecord, ip string) error {
 		return fmt.Errorf("cloudflare API update failed: %v", cfResp.Errors)
 	}
 	return nil
+}
+
+func recordCacheKey(record RecordConfig) string {
+	return record.ZoneID + "|" + record.RecordName + "|" + record.RecordType
 }

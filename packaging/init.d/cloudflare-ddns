@@ -6,6 +6,20 @@ STOP=10
 
 PROG=/usr/sbin/cloudflare-ddns-wrapper
 
+has_record=0
+
+check_record() {
+	local section="$1"
+	local enabled zone_id record_name
+	config_get_bool enabled "$section" enabled 1
+	[ "$enabled" = "1" ] || return
+	config_get zone_id     "$section" zone_id     ''
+	config_get record_name "$section" record_name ''
+	if [ -n "$zone_id" ] && [ -n "$record_name" ]; then
+		has_record=1
+	fi
+}
+
 start_service() {
 	. /lib/functions.sh
 
@@ -13,13 +27,14 @@ start_service() {
 	config_get_bool enabled main enabled 0
 	[ "$enabled" = "1" ] || return 0
 
-	local api_token zone_id record_name
-	config_get api_token   main api_token   ''
-	config_get zone_id     main zone_id     ''
-	config_get record_name main record_name ''
+	local api_token
+	config_get api_token main api_token ''
 
-	if [ -z "$api_token" ] || [ -z "$zone_id" ] || [ -z "$record_name" ]; then
-		echo "cloudflare-ddns: api_token, zone_id, record_name must be set in /etc/config/cloudflare-ddns" >&2
+	has_record=0
+	config_foreach check_record record
+
+	if [ -z "$api_token" ] || [ "$has_record" != "1" ]; then
+		echo "cloudflare-ddns: api_token and at least one DNS record must be set in /etc/config/cloudflare-ddns" >&2
 		return 1
 	fi
 
