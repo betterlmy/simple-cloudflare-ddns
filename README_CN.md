@@ -8,8 +8,9 @@
 
 ## 功能特性
 
+- 单个进程支持更新一条或多条 Cloudflare DNS 记录
 - 根据记录类型自动选择对应的 IP 检测服务（icanhazip / ifconfig.co / ipify 的 IPv4 或 IPv6 端点）
-- 记忆上次成功的服务，减少延迟
+- 按记录记忆上次成功的服务，减少延迟
 - 仅在 IP 真正变化时才调用 Cloudflare API
 - 支持 IPv4（`A` 记录）和 IPv6（`AAAA` 记录）
 - 支持单次运行模式，适合 cron 定时任务
@@ -21,18 +22,26 @@
 
 ## 配置
 
-所有配置通过环境变量传入：
+所有配置通过环境变量传入。`CF_RECORDS` 始终是 JSON 数组；只有一个域名时也使用只有一个元素的数组。
 
 | 变量名              | 必填 | 说明                                                    |
 | ------------------- | ---- | ------------------------------------------------------- |
 | `CF_API_TOKEN`      | ✅    | Cloudflare API Token（需要 DNS 编辑权限）               |
-| `CF_ZONE_ID`        | ✅    | Cloudflare Zone ID                                      |
-| `CF_RECORD_NAME`    | ✅    | 要更新的 DNS 记录，如 `home.example.com`                |
-| `CF_RECORD_TYPE`    | ✅    | `A`（IPv4）或 `AAAA`（IPv6）                            |
+| `CF_RECORDS`        | ✅    | DNS 记录 JSON 数组；只有一个域名时也使用单元素数组 |
 | `CF_CHECK_INTERVAL` | —    | 检查间隔（秒），默认 `300`                              |
-| `CF_TTL`            | —    | DNS TTL（秒），默认沿用 Cloudflare 现有记录             |
-| `CF_PROXIED`        | —    | `true` 或 `false`，默认沿用 Cloudflare 现有记录         |
-| `CF_IP_URLS`        | —    | 逗号分隔的 IP 检测服务 URL 列表，留空则根据 `CF_RECORD_TYPE` 自动选择内置默认地址 |
+| `CF_TTL`            | —    | 记录省略 `ttl` 时使用的默认 DNS TTL（秒）；默认沿用 Cloudflare 现有记录 |
+| `CF_PROXIED`        | —    | 记录省略 `proxied` 时使用的默认 `true` / `false`；默认沿用 Cloudflare 现有记录 |
+| `CF_IP_URLS`        | —    | 逗号分隔的 IP 检测服务 URL 列表，留空则根据记录类型自动选择内置默认地址 |
+
+### 记录配置示例
+
+```bash
+export CF_API_TOKEN=your-token
+export CF_RECORDS='[
+  {"zone_id":"zone-id-1","record_name":"home.example.com","record_type":"A"},
+  {"zone_id":"zone-id-2","record_name":"nas.example.net","record_type":"AAAA","ttl":1,"proxied":false}
+]'
+```
 
 ## 快速开始
 
@@ -40,9 +49,7 @@
 
 ```bash
 export CF_API_TOKEN=your-token
-export CF_ZONE_ID=your-zone-id
-export CF_RECORD_NAME=home.example.com
-export CF_RECORD_TYPE=A
+export CF_RECORDS='[{"zone_id":"your-zone-id","record_name":"home.example.com","record_type":"A"}]'
 
 go run main.go
 ```
@@ -71,9 +78,7 @@ docker run -d \
   --name cloudflare-ddns \
   --restart unless-stopped \
   -e CF_API_TOKEN=your-token \
-  -e CF_ZONE_ID=your-zone-id \
-  -e CF_RECORD_NAME=home.example.com \
-  -e CF_RECORD_TYPE=A \
+  -e 'CF_RECORDS=[{"zone_id":"zone-id-1","record_name":"home.example.com","record_type":"A"},{"zone_id":"zone-id-2","record_name":"nas.example.net","record_type":"AAAA"}]' \
   betterlmy/simple-cloudflare-ddns:latest
 ```
 
@@ -82,9 +87,7 @@ docker run -d \
 创建 `.env` 文件：
 ```env
 CF_API_TOKEN=your-token
-CF_ZONE_ID=your-zone-id
-CF_RECORD_NAME=home.example.com
-CF_RECORD_TYPE=A
+CF_RECORDS=[{"zone_id":"zone-id-1","record_name":"home.example.com","record_type":"A"},{"zone_id":"zone-id-2","record_name":"nas.example.net","record_type":"AAAA"}]
 ```
 
 然后运行：
@@ -140,7 +143,7 @@ docker build -t simple-cloudflare-ddns:latest .
 <details>
 <summary><strong>DNS 更新不生效？</strong></summary>
 
-- 确认 `CF_ZONE_ID`、`CF_RECORD_NAME`、`CF_RECORD_TYPE` 填写正确
+- 确认 `CF_RECORDS` 中的 `zone_id`、`record_name`、`record_type` 填写正确
 - 检查 API Token 是否有 DNS 编辑权限
 - 确认 Cloudflare 控制台没有同名但不同类型的冲突记录
 </details>

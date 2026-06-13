@@ -47,5 +47,5 @@ RUN chown -R appuser:appgroup /app
 # 切换到非 root 用户
 USER appuser
 
-# 配置通过环境变量传入（CF_API_TOKEN、CF_ZONE_ID、CF_RECORD_NAME、CF_RECORD_TYPE 等）
+# 配置通过环境变量传入（CF_API_TOKEN、CF_RECORDS 等；CF_RECORDS 始终为 JSON 数组）
 CMD ["./scfddns"]

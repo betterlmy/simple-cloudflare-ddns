@@ -23,8 +23,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```bash
 # 直接运行（配置通过环境变量传入，真实值见 .env）
 # export $(cat .env | xargs)
-# 或手动指定：
-# export CF_API_TOKEN=your-token CF_ZONE_ID=your-zone-id CF_RECORD_NAME=home.example.com CF_RECORD_TYPE=A
+# 或手动指定（CF_RECORDS 始终是数组，单域名也使用单元素数组）：
+# export CF_API_TOKEN=your-token CF_RECORDS='[{"zone_id":"your-zone-id","record_name":"home.example.com","record_type":"A"}]'
 go run main.go
 
 # 编译
@@ -71,17 +71,20 @@ docker buildx imagetools inspect betterlmy/simple-cloudflare-ddns:latest
 单文件 Go 应用（`main.go`），无外部依赖，模块名为 `scfddns`。
 
 **核心流程**（`runUpdate`）：
-1. 通过外部服务（icanhazip、ifconfig.co、ipify）获取公网 IP —— 优先尝试上次成功的服务
-2. 从 Cloudflare API 查询当前 DNS 记录（`getDNSRecord`）
-3. 若公网 IP 与 DNS 记录不一致，通过 Cloudflare PUT API 更新（`updateDNSRecord`）
+1. 遍历 `Config.Records` 中的一条或多条 DNS 记录，按顺序处理
+2. 通过外部服务（icanhazip、ifconfig.co、ipify）获取对应记录类型的公网 IP —— 优先尝试该记录上次成功的服务
+3. 从 Cloudflare API 查询当前 DNS 记录（`getDNSRecord`）
+4. 若公网 IP 与 DNS 记录不一致，通过 Cloudflare PUT API 更新（`updateDNSRecord`）
+5. 单条记录失败只记录错误，不中断后续记录更新
 
-**关键全局变量**：`lastReqURL`（上次成功的 IP 检测服务地址）—— 重启后重置。
+**关键全局变量**：`lastReqURLByKey`（按 `zone_id|record_name|record_type` 记录上次成功的 IP 检测服务地址）—— 重启后重置。
 
 **配置方式（环境变量）**：
-- `CF_API_TOKEN`、`CF_ZONE_ID`、`CF_RECORD_NAME`、`CF_RECORD_TYPE`（A 或 AAAA）—— 必填
+- `CF_API_TOKEN` —— 必填
+- `CF_RECORDS` —— 必填，DNS 记录 JSON 数组；单域名也使用单元素数组，每项包含 `zone_id`、`record_name`、`record_type`（A 或 AAAA）
 - `CF_CHECK_INTERVAL` —— 未设置时默认 300 秒
-- `CF_TTL`、`CF_PROXIED` —— 可选，省略时沿用 Cloudflare 上已有记录的值
-- `CF_IP_URLS` —— 可选，逗号分隔的 IP 检测服务 URL 列表，省略时使用内置默认列表
+- `CF_TTL`、`CF_PROXIED` —— 可选，作为记录省略 `ttl` / `proxied` 时的默认值；省略时沿用 Cloudflare 上已有记录的值
+- `CF_IP_URLS` —— 可选，逗号分隔的全局 IP 检测服务 URL 列表，省略时使用内置默认列表；单条记录可通过 `ip_urls` 覆盖
 
 **Dockerfile**：多阶段构建，生成名为 `scfddns` 的静态二进制文件，以非 root 用户 `appuser` 运行于 Alpine 镜像，支持 AMD64 和 ARM64。
 
@@ -109,10 +112,15 @@ push `v*` tag 后 GitHub Actions 自动：
 
 | 文件                                | 说明                                           |
 | ----------------------------------- | ---------------------------------------------- |
-| `packaging/cloudflare-ddns-wrapper` | procd 启动入口，直接读 UCI 配置并 exec scfddns |
+| `packaging/default-config`          | UCI 默认配置，`main` 全局配置 + 多个 `record` 段 |
+| `packaging/cloudflare-ddns-wrapper` | procd 启动入口，直接读 UCI 配置并导出 `CF_RECORDS` / 兼容旧 env 后 exec scfddns |
 | `packaging/cloudflare-ddns-ctl`     | LuCI 专用控制脚本，通过 ubus 直接与 procd 通信 |
-| `packaging/init.d/cloudflare-ddns`  | procd 服务脚本，负责开机自启和 enabled 检查    |
-| `packaging/luci/`                   | LuCI 界面（配置页 + 日志页）                   |
+| `packaging/init.d/cloudflare-ddns`  | procd 服务脚本，负责开机自启和 enabled / 记录检查 |
+| `packaging/luci/`                   | LuCI 界面（配置页 + 日志页，多记录表单）       |
+
+### UCI 配置结构
+
+`main` 段保存全局配置：`enabled`、`api_token`、`check_interval`、`ip_urls`。每个 `config record` 段保存一条 DNS 记录：`enabled`、`zone_id`、`record_name`、`record_type`、`ttl`、`proxied`、`ip_urls`。`cloudflare-ddns-wrapper` 会把 enabled 的 `record` 段序列化为 `CF_RECORDS`；至少需要一条启用且填写了 `zone_id` 与 `record_name` 的记录。
 
 ### 踩过的坑
 

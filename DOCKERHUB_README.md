@@ -4,6 +4,7 @@ A minimal Cloudflare Dynamic DNS client written in Go. No dependencies, single b
 
 **How it works**: Detect public IP → Compare with Cloudflare DNS record → Update only when changed
 
+- Updates one or multiple Cloudflare DNS records in a single process
 - IPv4 (`A`) and IPv6 (`AAAA`) support
 - Auto-selects IP detection service based on record type (IPv4 or IPv6 endpoints of icanhazip / ifconfig.co / ipify)
 - Multi-arch: `linux/amd64`, `linux/arm64`
@@ -18,9 +19,7 @@ docker run -d \
   --name cloudflare-ddns \
   --restart unless-stopped \
   -e CF_API_TOKEN=your-token \
-  -e CF_ZONE_ID=your-zone-id \
-  -e CF_RECORD_NAME=home.example.com \
-  -e CF_RECORD_TYPE=A \
+  -e 'CF_RECORDS=[{"zone_id":"zone-id-1","record_name":"home.example.com","record_type":"A"},{"zone_id":"zone-id-2","record_name":"nas.example.net","record_type":"AAAA"}]' \
   betterlmy/simple-cloudflare-ddns:latest
 ```
 
@@ -33,9 +32,11 @@ services:
     restart: unless-stopped
     environment:
       CF_API_TOKEN: your-token
-      CF_ZONE_ID: your-zone-id
-      CF_RECORD_NAME: home.example.com
-      CF_RECORD_TYPE: A
+      CF_RECORDS: >-
+        [
+          {"zone_id":"zone-id-1","record_name":"home.example.com","record_type":"A"},
+          {"zone_id":"zone-id-2","record_name":"nas.example.net","record_type":"AAAA"}
+        ]
       # CF_CHECK_INTERVAL: 300
 ```
 
@@ -44,13 +45,11 @@ services:
 | Variable            | Required | Description                                                                                                 |
 | ------------------- | -------- | ----------------------------------------------------------------------------------------------------------- |
 | `CF_API_TOKEN`      | Yes      | Cloudflare API token (DNS edit permission)                                                                  |
-| `CF_ZONE_ID`        | Yes      | Cloudflare Zone ID                                                                                          |
-| `CF_RECORD_NAME`    | Yes      | DNS record to update, e.g. `home.example.com`                                                               |
-| `CF_RECORD_TYPE`    | Yes      | `A` (IPv4) or `AAAA` (IPv6)                                                                                 |
+| `CF_RECORDS`        | Yes      | JSON array of DNS records; use a one-element array for one domain                                          |
 | `CF_CHECK_INTERVAL` | No       | Check interval in seconds (default: `300`)                                                                  |
-| `CF_TTL`            | No       | DNS TTL in seconds (default: inherits existing record)                                                      |
-| `CF_PROXIED`        | No       | `true` or `false` (default: inherits existing record)                                                       |
-| `CF_IP_URLS`        | No       | Comma-separated IP detection service URLs (default: built-in list, auto-selected based on `CF_RECORD_TYPE`) |
+| `CF_TTL`            | No       | Default DNS TTL in seconds for records that omit `ttl` (default: inherits existing record)                  |
+| `CF_PROXIED`        | No       | Default `true` or `false` for records that omit `proxied` (default: inherits existing record)               |
+| `CF_IP_URLS`        | No       | Comma-separated IP detection service URLs (default: built-in list, auto-selected based on record type)      |
 
 ## How to Get Cloudflare Credentials
 

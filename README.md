@@ -9,31 +9,40 @@ A minimal Cloudflare Dynamic DNS client written in Go. No dependencies, single b
 
 ## Features
 
+- Updates one or multiple Cloudflare DNS records in a single process
 - Auto-selects IP detection service based on record type (IPv4 or IPv6 endpoints of icanhazip / ifconfig.co / ipify)
-- Remembers the last successful service to minimize latency
+- Remembers the last successful service per record to minimize latency
 - Only calls Cloudflare API when IP actually changes
 - IPv4 (`A`) and IPv6 (`AAAA`) support
 - Single-run mode for cron jobs
 
 ## Requirements
 
-- Go 1.18+ (or use Docker )
+- Go 1.18+ (or use Docker)
 - Access to Cloudflare API
 
 ## Configuration
 
-All configuration is done via environment variables:
+All configuration is done via environment variables. `CF_RECORDS` is always a JSON array and can contain one or many DNS records.
 
 | Variable            | Required | Description                                                        |
 | ------------------- | -------- | ------------------------------------------------------------------ |
 | `CF_API_TOKEN`      | ✅        | Cloudflare API token (DNS edit permission)                         |
-| `CF_ZONE_ID`        | ✅        | Cloudflare Zone ID                                                 |
-| `CF_RECORD_NAME`    | ✅        | DNS record to update, e.g. `home.example.com`                      |
-| `CF_RECORD_TYPE`    | ✅        | `A` (IPv4) or `AAAA` (IPv6)                                        |
+| `CF_RECORDS`        | ✅        | JSON array of DNS records; use a one-element array for one domain |
 | `CF_CHECK_INTERVAL` | —        | Check interval in seconds (default: `300`)                         |
-| `CF_TTL`            | —        | DNS TTL in seconds (default: inherits existing record)             |
-| `CF_PROXIED`        | —        | `true` or `false` (default: inherits existing record)              |
-| `CF_IP_URLS`        | —        | Comma-separated IP detection service URLs (default: built-in list, auto-selected based on `CF_RECORD_TYPE`) |
+| `CF_TTL`            | —        | Default DNS TTL in seconds for records that omit `ttl` (default: inherits existing record) |
+| `CF_PROXIED`        | —        | Default `true` or `false` for records that omit `proxied` (default: inherits existing record) |
+| `CF_IP_URLS`        | —        | Comma-separated IP detection service URLs (default: built-in list, auto-selected based on record type) |
+
+### Record examples
+
+```bash
+export CF_API_TOKEN=your-token
+export CF_RECORDS='[
+  {"zone_id":"zone-id-1","record_name":"home.example.com","record_type":"A"},
+  {"zone_id":"zone-id-2","record_name":"nas.example.net","record_type":"AAAA","ttl":1,"proxied":false}
+]'
+```
 
 ## Quick Start
 
@@ -41,9 +50,7 @@ All configuration is done via environment variables:
 
 ```bash
 export CF_API_TOKEN=your-token
-export CF_ZONE_ID=your-zone-id
-export CF_RECORD_NAME=home.example.com
-export CF_RECORD_TYPE=A
+export CF_RECORDS='[{"zone_id":"your-zone-id","record_name":"home.example.com","record_type":"A"}]'
 
 go run main.go
 ```
@@ -72,9 +79,7 @@ docker run -d \
   --name cloudflare-ddns \
   --restart unless-stopped \
   -e CF_API_TOKEN=your-token \
-  -e CF_ZONE_ID=your-zone-id \
-  -e CF_RECORD_NAME=home.example.com \
-  -e CF_RECORD_TYPE=A \
+  -e 'CF_RECORDS=[{"zone_id":"zone-id-1","record_name":"home.example.com","record_type":"A"},{"zone_id":"zone-id-2","record_name":"nas.example.net","record_type":"AAAA"}]' \
   betterlmy/simple-cloudflare-ddns:latest
 ```
 
@@ -83,9 +88,7 @@ docker run -d \
 Create a `.env` file:
 ```env
 CF_API_TOKEN=your-token
-CF_ZONE_ID=your-zone-id
-CF_RECORD_NAME=home.example.com
-CF_RECORD_TYPE=A
+CF_RECORDS=[{"zone_id":"zone-id-1","record_name":"home.example.com","record_type":"A"},{"zone_id":"zone-id-2","record_name":"nas.example.net","record_type":"AAAA"}]
 ```
 
 Then run:
@@ -141,7 +144,7 @@ docker build -t simple-cloudflare-ddns:latest .
 <details>
 <summary><strong>DNS update not taking effect?</strong></summary>
 
-- Verify `CF_ZONE_ID`, `CF_RECORD_NAME`, and `CF_RECORD_TYPE` are correct
+- Verify `CF_RECORDS` contains the correct `zone_id`, `record_name`, and `record_type` values
 - Check that the API token has DNS edit permission
 - Make sure there's no conflicting record of a different type in Cloudflare
 </details>

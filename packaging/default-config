@@ -1,8 +1,14 @@
 config cloudflare-ddns 'main'
 	option enabled        '0'
 	option api_token      ''
+	option check_interval '300'
+	option ip_urls        ''
+
+config record
+	option enabled        '1'
 	option zone_id        ''
 	option record_name    ''
 	option record_type    'A'
-	option check_interval '300'
+	option ttl            ''
+	option proxied        ''
 	option ip_urls        ''

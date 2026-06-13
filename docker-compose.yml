@@ -5,11 +5,12 @@ services:
     restart: unless-stopped
     environment:
       - CF_API_TOKEN=${CF_API_TOKEN}
-      - CF_ZONE_ID=${CF_ZONE_ID}
-      - CF_RECORD_NAME=${CF_RECORD_NAME}
-      - CF_RECORD_TYPE=${CF_RECORD_TYPE:-A}
+      # CF_RECORDS is always a JSON array. It can contain one or many DNS records.
+      - CF_RECORDS=${CF_RECORDS}
+      # Example:
+      # - CF_RECORDS=[{"zone_id":"zone-id-1","record_name":"home.example.com","record_type":"A"},{"zone_id":"zone-id-2","record_name":"nas.example.net","record_type":"AAAA"}]
       - CF_CHECK_INTERVAL=${CF_CHECK_INTERVAL:-300}
-      # Optional:
+      # Optional global defaults:
       # - CF_TTL=1
       # - CF_PROXIED=false
       # - CF_IP_URLS=https://ipv4.icanhazip.com,https://api.ipify.org  # A 记录示例；AAAA 记录改用 ipv6.icanhazip.com,https://api6.ipify.org
